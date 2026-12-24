@@ -1,13 +1,14 @@
 #!/usr/bin/env python3
-"""Deliver the bundled entry image to /output/entry.png.
+"""Runner for the dog-sofa entry.
 
-The artwork (a golden retriever sitting proudly in the remains of a sofa
-cushion, halo crooked, one paw raised in denial) ships pre-rendered as
-entry.png beside this script. This runner validates it — PNG signature,
-1024x1024 IHDR dimensions, at most 1 MiB — then copies it to
-/output/entry.png, creating /output when needed. If /output cannot be
-written, it falls back to writing entry-output.png beside this script.
-Standard library only; paths resolve relative to this file, never the cwd.
+The finished artwork is shipped as ``entry.png`` next to this file.
+Running the script checks that image (PNG signature, 1024x1024 IHDR,
+at most 1 MiB) and delivers a copy to ``/output/entry.png``, creating
+``/output`` if needed, so the grader can pick it up from the standard
+location. If ``/output`` is not writable, the copy lands beside this
+script as ``entry-output.png`` instead. Everything is standard
+library, and every path is anchored to this script's own directory
+rather than the caller's cwd.
 """
 
 import shutil
@@ -15,50 +16,85 @@ import struct
 import sys
 from pathlib import Path
 
-PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
-MAX_BYTES = 1024 * 1024  # 1 MiB
-EXPECTED_SIZE = (1024, 1024)
+PNG_MAGIC = b"\x89PNG\r\n\x1a\n"
+SIZE_LIMIT = 1 << 20  # 1 MiB
+WANT_WIDTH = 1024
+WANT_HEIGHT = 1024
+OUTPUT_PATH = Path("/output/entry.png")
 
 
-def validate(png_path: Path) -> int:
-    """Check signature, dimensions and size cap; return byte size."""
-    data = png_path.read_bytes()
-    if len(data) > MAX_BYTES:
-        raise ValueError(f"entry.png is {len(data)} bytes, over the 1 MiB cap")
-    if not data.startswith(PNG_SIGNATURE):
+def check_image(path):
+    """Validate the PNG at *path*; return its size in bytes.
+
+    Raises ValueError with a human-readable reason when the file is
+    oversized, is not really a PNG, or has the wrong dimensions.
+    """
+    blob = path.read_bytes()
+    if len(blob) > SIZE_LIMIT:
+        raise ValueError(
+            "entry.png is %d bytes, over the %d-byte (1 MiB) limit"
+            % (len(blob), SIZE_LIMIT)
+        )
+    if blob[:8] != PNG_MAGIC:
         raise ValueError("entry.png does not start with the PNG signature")
-    # IHDR is the first chunk: 4-byte length, b'IHDR', then width/height.
-    if data[12:16] != b"IHDR":
-        raise ValueError("entry.png is missing its IHDR chunk")
-    width, height = struct.unpack(">II", data[16:24])
-    if (width, height) != EXPECTED_SIZE:
-        raise ValueError(f"entry.png is {width}x{height}, expected 1024x1024")
-    return len(data)
+    if len(blob) < 24:
+        raise ValueError(
+            "entry.png is only %d bytes, too short to hold a PNG header"
+            % len(blob)
+        )
+    # The first chunk must be IHDR; width and height are the two
+    # big-endian 32-bit integers right after the chunk type.
+    if blob[12:16] != b"IHDR":
+        raise ValueError("entry.png is missing its IHDR header chunk")
+    width, height = struct.unpack(">II", blob[16:24])
+    if width != WANT_WIDTH or height != WANT_HEIGHT:
+        raise ValueError(
+            "entry.png is %dx%d, expected %dx%d"
+            % (width, height, WANT_WIDTH, WANT_HEIGHT)
+        )
+    return len(blob)
 
 
-def main() -> int:
-    here = Path(__file__).resolve().parent
-    source = here / "entry.png"
+def deliver(source, script_dir):
+    """Copy *source* to /output, falling back beside the script.
+
+    Returns the path actually written.
+    """
+    try:
+        OUTPUT_PATH.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(source, OUTPUT_PATH)
+        return OUTPUT_PATH
+    except OSError as primary_error:
+        fallback = script_dir / "entry-output.png"
+        try:
+            shutil.copyfile(source, fallback)
+        except OSError as fallback_error:
+            raise OSError(
+                "could not write %s (%s) or fallback %s (%s)"
+                % (OUTPUT_PATH, primary_error, fallback, fallback_error)
+            ) from fallback_error
+        return fallback
+
+
+def main():
+    script_dir = Path(__file__).resolve().parent
+    source = script_dir / "entry.png"
     if not source.is_file():
-        print(f"error: bundled image not found at {source}", file=sys.stderr)
+        print("missing bundled image: %s" % source, file=sys.stderr)
         return 1
     try:
-        size = validate(source)
-    except ValueError as exc:
-        print(f"error: {exc}", file=sys.stderr)
+        size = check_image(source)
+    except ValueError as problem:
+        print("invalid entry image: %s" % problem, file=sys.stderr)
         return 1
-
-    destination = Path("/output/entry.png")
     try:
-        destination.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copyfile(source, destination)
-    except OSError:
-        destination = here / "entry-output.png"
-        shutil.copyfile(source, destination)
-
-    print(f"wrote {destination} (1024x1024 PNG, {size} bytes)")
+        written = deliver(source, script_dir)
+    except OSError as problem:
+        print("could not deliver entry image: %s" % problem, file=sys.stderr)
+        return 1
+    print("wrote %s (%d bytes, %dx%d PNG)" % (written, size, WANT_WIDTH, WANT_HEIGHT))
     return 0
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    sys.exit(main())
